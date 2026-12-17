@@ -1,0 +1,17 @@
+# Deny by default: never send Git metadata, .venv, raw data, MLflow,
+# DVC cache, reports, environment files, credentials or other artifacts.
+**
+!Dockerfile
+!requirements-api.txt
+!src/
+src/**
+!src/__init__.py
+!src/api.py
+!src/bundle.py
+!artifacts/
+artifacts/**
+!artifacts/serving_bundle/
+artifacts/serving_bundle/**
+!artifacts/serving_bundle/requirements-serving.txt
+!artifacts/serving_bundle/manifest.json
+!artifacts/serving_bundle/pipeline.joblib

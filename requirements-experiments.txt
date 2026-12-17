@@ -1,0 +1,3 @@
+# New dependencies only. Keep the existing requirements.txt.
+mlflow>=3,<4
+xgboost>=3,<4

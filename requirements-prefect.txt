@@ -1,0 +1,2 @@
+# Install only into .venv-prefect; do not alter the model/training environment.
+prefect>=3.4,<4

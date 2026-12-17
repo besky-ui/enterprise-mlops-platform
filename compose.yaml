@@ -1,0 +1,25 @@
+services:
+  api:
+    image: enterprise-mlops-platform:phase07
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      # Runtime-only; do not add this value to the Dockerfile or to Git.
+      MLOPS_API_KEY: "${MLOPS_API_KEY:?Generate MLOPS_API_KEY in PowerShell first}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

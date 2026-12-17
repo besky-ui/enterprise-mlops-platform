@@ -1,0 +1,7 @@
+type,air_temperature_k,process_temperature_k,rotational_speed_rpm,torque_nm,tool_wear_min
+M,298.3,308.7,1520,43.1,14
+L,299.7,309.4,1450,49.3,93
+H,302.1,311.3,1360,56.8,190
+M,300.6,310.0,1310,68.2,215
+L,296.9,307.4,1650,34.5,25
+H,301.9,310.6,2480,23.5,182

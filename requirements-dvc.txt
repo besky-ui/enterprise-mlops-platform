@@ -1,0 +1,2 @@
+# Optional data versioning tool; keep the existing project requirements.
+dvc>=3,<4
