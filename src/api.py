@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request, Security
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,6 +33,74 @@ logger.propagate = False
 
 def log_event(event: str, **fields):
     logger.info(json.dumps({"event": event, **fields}, separators=(",", ":")))
+
+
+class Metrics:
+    """Bounded, thread-safe Prometheus text exposition for this single-worker API.
+
+    Only known route templates and status codes are labels. No payloads, API
+    keys, request IDs, client identifiers, or per-sample scores are retained.
+    """
+    ROUTES = ("/v1/model", "/v1/predict", "/v1/predict/batch")
+    BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.requests = {}
+        self.histograms = {route: {"count": 0, "sum": 0.0, "buckets": [0] * len(self.BUCKETS)}
+                           for route in self.ROUTES}
+        self.flagged = 0
+        self.not_flagged = 0
+
+    def record_http(self, route, status, elapsed):
+        if route not in self.ROUTES:
+            return
+        with self.lock:
+            key = (route, int(status))
+            self.requests[key] = self.requests.get(key, 0) + 1
+            hist = self.histograms[route]
+            hist["count"] += 1
+            hist["sum"] += elapsed
+            for i, boundary in enumerate(self.BUCKETS):
+                if elapsed <= boundary:
+                    hist["buckets"][i] += 1
+
+    def record_predictions(self, predictions):
+        positives = sum(p.predicted_failure for p in predictions)
+        with self.lock:
+            self.flagged += positives
+            self.not_flagged += len(predictions) - positives
+
+    def render(self, model_loaded):
+        with self.lock:
+            lines = [
+                "# HELP mlops_model_loaded Whether the local model is loaded.",
+                "# TYPE mlops_model_loaded gauge",
+                f"mlops_model_loaded {int(model_loaded)}",
+                "# HELP mlops_api_requests_total Completed requests to tracked API routes.",
+                "# TYPE mlops_api_requests_total counter",
+            ]
+            for (route, status), count in sorted(self.requests.items()):
+                lines.append(f'mlops_api_requests_total{{route="{route}",status="{status}"}} {count}')
+            lines += [
+                "# HELP mlops_api_request_duration_seconds Request processing time, including validation and auth.",
+                "# TYPE mlops_api_request_duration_seconds histogram",
+            ]
+            for route, hist in self.histograms.items():
+                for boundary, count in zip(self.BUCKETS, hist["buckets"]):
+                    lines.append(f'mlops_api_request_duration_seconds_bucket{{route="{route}",le="{boundary:g}"}} {count}')
+                lines.extend([
+                    f'mlops_api_request_duration_seconds_bucket{{route="{route}",le="+Inf"}} {hist["count"]}',
+                    f'mlops_api_request_duration_seconds_sum{{route="{route}"}} {hist["sum"]:.12g}',
+                    f'mlops_api_request_duration_seconds_count{{route="{route}"}} {hist["count"]}',
+                ])
+            lines += [
+                "# HELP mlops_inference_rows_total Successfully scored sensor rows by predicted decision.",
+                "# TYPE mlops_inference_rows_total counter",
+                f'mlops_inference_rows_total{{decision="flagged"}} {self.flagged}',
+                f'mlops_inference_rows_total{{decision="not_flagged"}} {self.not_flagged}',
+            ]
+            return "\n".join(lines) + "\n"
 
 
 class SensorInput(BaseModel):
@@ -174,6 +242,7 @@ def create_app(bundle_dir: Path | None = None, api_key: str | None = None) -> Fa
         description="Synthetic portfolio demonstration. Scores are uncalibrated and the candidate is not production approved.",
         lifespan=lifespan,
     )
+    telemetry = Metrics()
     header = APIKeyHeader(name="X-API-Key", auto_error=False, description="Local demo API key")
 
     def authenticate(request: Request, supplied: Annotated[str | None, Security(header)]):
@@ -193,13 +262,18 @@ def create_app(bundle_dir: Path | None = None, api_key: str | None = None) -> Fa
             response = JSONResponse({"detail": "Internal inference service error."}, status_code=500)
         response.headers["X-Request-ID"] = request_id
         route = request.scope.get("route")
+        route_path = getattr(route, "path", "<unmatched>")
+        elapsed = time.perf_counter() - start
+        telemetry.record_http(route_path, response.status_code, elapsed)
+        if route_path == "/metrics":
+            return response
         log_event(
             "http_request",
             request_id=request_id,
             method=request.method,
-            route=getattr(route, "path", "<unmatched>"),
+            route=route_path,
             status=response.status_code,
-            duration_ms=round((time.perf_counter() - start) * 1000, 3),
+            duration_ms=round(elapsed * 1000, 3),
         )
         return response
 
@@ -207,17 +281,28 @@ def create_app(bundle_dir: Path | None = None, api_key: str | None = None) -> Fa
     def health(request: Request):
         return {"status": "ok", "model_loaded": request.app.state.service is not None}
 
+    @app.get("/metrics", include_in_schema=False)
+    def metrics(request: Request):
+        # Local operational endpoint; aggregate values only. Do not expose this
+        # or the monitoring stack publicly in a real deployment.
+        return Response(telemetry.render(request.app.state.service is not None),
+                        media_type="text/plain; version=0.0.4; charset=utf-8")
+
     @app.get("/v1/model", response_model=ModelInfo, tags=["Model"])
     def model(request: Request, _: Annotated[None, Security(authenticate)]):
         return request.app.state.service.model_info()
 
     @app.post("/v1/predict", response_model=Prediction, tags=["Inference"])
     def predict(input_data: SensorInput, request: Request, _: Annotated[None, Security(authenticate)]):
-        return request.app.state.service.predict([input_data])[0]
+        predictions = request.app.state.service.predict([input_data])
+        telemetry.record_predictions(predictions)
+        return predictions[0]
 
     @app.post("/v1/predict/batch", response_model=BatchPrediction, tags=["Inference"])
     def batch(input_data: BatchInput, request: Request, _: Annotated[None, Security(authenticate)]):
-        return BatchPrediction(predictions=request.app.state.service.predict(input_data.inputs))
+        predictions = request.app.state.service.predict(input_data.inputs)
+        telemetry.record_predictions(predictions)
+        return BatchPrediction(predictions=predictions)
 
     return app
 

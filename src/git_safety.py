@@ -13,6 +13,12 @@ def blocked_path(path):
         return True
     if any(x.startswith(".env") and x != ".env.example" for x in parts):
         return True
+    if ".terraform" in parts:
+        return True
+    if (".tfstate" in p.name or p.name == "tfplan" or
+            p.name.endswith((".tfplan", ".tfvars", ".tfvars.json", ".kubeconfig")) or
+            p.name.startswith(("kubeconfig", "kind-kubeconfig", "crash."))):
+        return True
     if path.lower() == ".dvc/config.local":
         return True
     if parts[0] in {"artifacts", "reports", "tracking"} and p.name != ".gitignore":
@@ -33,7 +39,7 @@ def main():
         for path in blocked:
             print(path, file=sys.stderr)
         return 1
-    print("PASS: Git index excludes common generated-data, environment and model paths.")
+    print("PASS: Git index excludes common generated-data, environment, model and Terraform sensitive paths.")
     return 0
 
 
